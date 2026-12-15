@@ -116,6 +116,10 @@ function my_autocorrect_domain($domain) {
     return $domain; // No change by default
 }
 
+// Gravity Forms HubSpot: send the campaign parameters of the full page link, not the 200-character copy
+require_once 'HubSpotPageLink.php';
+GreenHubSpotPageLink::register();
+
 // Gravity Forms HubSpot feed pre-save hook to set language to Hebrew for new forms
 add_filter( 'gform_hubspot_form_object_pre_save_feed', function ( $hs_form, $feed_meta, $form, $existing_form ) {
     if ( empty( $existing_form ) ) {
