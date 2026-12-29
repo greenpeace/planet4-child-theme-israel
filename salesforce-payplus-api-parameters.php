@@ -50,6 +50,21 @@ function api_params_register_settings() {
         'sanitize_callback' => 'api_params_masked_password_sanitizer'
     ]);
 
+    /* Salesforce External Client App (OAuth 2.0 client credentials) */
+    register_setting('api_params_settings_group', 'sf_auth_method', [
+        'sanitize_callback' => 'api_params_sanitize_sf_auth_method',
+        'default'           => 'password',
+    ]);
+    register_setting('api_params_settings_group', 'sf_my_domain', [
+        'sanitize_callback' => 'api_params_sanitize_sf_my_domain',
+    ]);
+    register_setting('api_params_settings_group', 'sf_eca_client_id', [
+        'sanitize_callback' => 'sanitize_text_field',
+    ]);
+    register_setting('api_params_settings_group', 'sf_eca_client_secret', [
+        'sanitize_callback' => 'api_params_masked_password_sanitizer'
+    ]);
+
     /* PayPlus */
     register_setting('api_params_settings_group', 'pp_api_key');
 
@@ -95,6 +110,76 @@ function api_params_sanitize_env_type($value) {
     return in_array($value, $allowed, true) ? $value : 'testing';
 }
 
+function api_params_sanitize_sf_auth_method($value) {
+    return $value === 'client_credentials' ? 'client_credentials' : 'password';
+}
+
+/**
+ * Keeps only "https://<name>.my.salesforce.com" (or a sandbox's), because the
+ * client secret is sent to this address. Anything else leaves the saved value.
+ */
+function api_params_sanitize_sf_my_domain($value) {
+    $value = strtolower(trim((string) $value));
+    if ($value === '') {
+        return '';
+    }
+    $host = preg_replace('#^https://#', '', rtrim($value, '/'));
+
+    if (!isSalesforceMyDomainHost($host)) {
+        add_settings_error('sf_my_domain', 'sf_my_domain', 'The Salesforce My Domain address was not saved: it must look like https://name.my.salesforce.com');
+        return get_option('sf_my_domain', '');
+    }
+    return 'https://' . $host;
+}
+
+function isSalesforceMyDomainHost($host): bool {
+    return (bool) preg_match('/\A[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.sandbox)?\.my\.salesforce\.com\z/', (string) $host);
+}
+
+/* ------------------------------------------------------
+ * 3b. "Test connection" button: asks Salesforce for a token, sends no donor data
+ * ------------------------------------------------------ */
+add_action('admin_post_sf_test_connection', 'api_params_test_sf_connection');
+function api_params_test_sf_connection() {
+    if (!current_user_can('manage_options')) {
+        wp_die('Not allowed', '', ['response' => 403]);
+    }
+    check_admin_referer('sf_test_connection');
+
+    $method = isset($_POST['method']) && $_POST['method'] === 'client_credentials' ? 'client_credentials' : 'password';
+    $error  = (new SalesForce())->testConnection($method);
+
+    set_transient('sf_test_result_' . get_current_user_id(), ['method' => $method, 'error' => $error], MINUTE_IN_SECONDS);
+    wp_safe_redirect(admin_url('options-general.php?page=api-parameters'));
+    exit;
+}
+
+function api_params_render_sf_test() {
+    $key    = 'sf_test_result_' . get_current_user_id();
+    $result = get_transient($key);
+    $labels = ['password' => 'Old connection', 'client_credentials' => 'New connection'];
+
+    if (is_array($result)) {
+        delete_transient($key);
+        printf(
+            '<div class="notice notice-%s"><p>%s</p></div>',
+            $result['error'] === '' ? 'success' : 'error',
+            esc_html($labels[$result['method']] . ': ' . ($result['error'] === '' ? 'Salesforce accepted the credentials.' : $result['error']))
+        );
+    }
+    ?>
+    <h2>Test the Salesforce connection</h2>
+    <p class="description">Uses the saved values, so save first. No donation is sent.</p>
+    <?php foreach (array_reverse($labels, true) as $method => $label) : ?>
+        <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" style="display:inline-block">
+            <input type="hidden" name="action" value="sf_test_connection">
+            <input type="hidden" name="method" value="<?php echo esc_attr($method); ?>">
+            <?php wp_nonce_field('sf_test_connection'); ?>
+            <?php submit_button('Test: ' . $label, 'secondary', 'submit', false); ?>
+        </form>
+    <?php endforeach;
+}
+
 /* ------------------------------------------------------
  * 4. Settings Page HTML
  * ------------------------------------------------------ */
@@ -136,25 +221,56 @@ function api_params_settings_page_html() {
             <table class="form-table">
 
                 <tr>
-                    <th><label for="sf_client_id">Client ID</label></th>
+                    <th><label for="sf_auth_method">Connection in use</label></th>
+                    <td>
+                        <?php $sf_method = getSalesforceAuthMethod(); ?>
+                        <select id="sf_auth_method" name="sf_auth_method">
+                            <option value="password" <?php selected($sf_method, 'password'); ?>>Old: username and password</option>
+                            <option value="client_credentials" <?php selected($sf_method, 'client_credentials'); ?>>New: External Client App</option>
+                        </select>
+                        <p class="description">Salesforce stops accepting the old connection on 20 February 2027.</p>
+                    </td>
+                </tr>
+
+                <tr>
+                    <th><label for="sf_my_domain">New: My Domain address</label></th>
+                    <td><input type="url" id="sf_my_domain" name="sf_my_domain" class="regular-text"
+                               placeholder="https://name.my.salesforce.com"
+                               value="<?php echo esc_attr(get_option('sf_my_domain', '')); ?>"></td>
+                </tr>
+
+                <tr>
+                    <th><label for="sf_eca_client_id">New: Consumer Key</label></th>
+                    <td><input type="text" id="sf_eca_client_id" name="sf_eca_client_id"
+                               value="<?php echo esc_attr(get_option('sf_eca_client_id', '')); ?>"></td>
+                </tr>
+
+                <tr>
+                    <th><label for="sf_eca_client_secret">New: Consumer Secret</label></th>
+                    <td><input type="password" id="sf_eca_client_secret" name="sf_eca_client_secret"
+                               value="<?php echo $mask; ?>" autocomplete="new-password"></td>
+                </tr>
+
+                <tr>
+                    <th><label for="sf_client_id">Old: Client ID</label></th>
                     <td><input type="text" id="sf_client_id" name="sf_client_id"
                                value="<?php echo esc_attr(get_option('sf_client_id')); ?>"></td>
                 </tr>
 
                 <tr>
-                    <th><label for="sf_client_secret">Client Secret</label></th>
+                    <th><label for="sf_client_secret">Old: Client Secret</label></th>
                     <td><input type="password" id="sf_client_secret" name="sf_client_secret"
                                value="<?php echo $mask; ?>" autocomplete="new-password"></td>
                 </tr>
 
                 <tr>
-                    <th><label for="sf_username">Username</label></th>
+                    <th><label for="sf_username">Old: Username</label></th>
                     <td><input type="text" id="sf_username" name="sf_username"
                                value="<?php echo esc_attr(get_option('sf_username')); ?>"></td>
                 </tr>
 
                 <tr>
-                    <th><label for="sf_password">Password</label></th>
+                    <th><label for="sf_password">Old: Password</label></th>
                     <td><input type="password" id="sf_password" name="sf_password"
                                value="<?php echo $mask; ?>" autocomplete="new-password"></td>
                 </tr>
@@ -246,6 +362,9 @@ function api_params_settings_page_html() {
 
             <?php submit_button(); ?>
         </form>
+
+        <hr>
+        <?php api_params_render_sf_test(); ?>
     </div>
 
     <?php
@@ -340,7 +459,18 @@ function donationQueueEscalation(): string {
     return get_option('donation_queue_escalation') ?: get_option('admin_email');
 }
 
-function getSalesforceParams() {
+function getSalesforceAuthMethod() {
+    return api_params_sanitize_sf_auth_method(get_option('sf_auth_method', 'password'));
+}
+
+function getSalesforceParams($method = null) {
+    if (($method ?? getSalesforceAuthMethod()) === 'client_credentials') {
+        return [
+            'grant_type'    => 'client_credentials',
+            'client_id'     => get_option('sf_eca_client_id'),
+            'client_secret' => get_option('sf_eca_client_secret'),
+        ];
+    }
 
     return [
         'grant_type'    => 'password',

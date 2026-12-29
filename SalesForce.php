@@ -8,39 +8,66 @@ class SalesForce
     // Donation for it but no Payment: its Payment comes with PayPlus's first charge.
     const SIGNUP_ORIGIN = 'Web Recurring Signup';
 
-    protected $params;
+    /**
+     * Where to ask for a token, or '' if this method is not set up for this environment.
+     */
+    protected function getSalesforceLoginUri(string $method): string {
+        $production = getSalesforceEnvType() === 'production';
 
-	protected function getSalesforceLoginUri() {
-		$env = getSalesforceEnvType();
+        if ($method !== 'client_credentials') {
+            return $production ? 'https://login.salesforce.com' : 'https://test.salesforce.com';
+        }
 
-		if ($env === 'production') {
-			return 'https://login.salesforce.com';
-		}
+        // Client credentials are accepted only at the org's own My Domain address.
+        $host = (string) preg_replace('#^https://#', '', (string) get_option('sf_my_domain', ''));
 
-		// default: testing
-		return 'https://test.salesforce.com';
-	}
-    public function __construct() {
-        $this->params = getSalesforceParams();
+        // A test site must never write to the real org, nor the live site to a sandbox.
+        $sandbox = substr($host, -strlen('.sandbox.my.salesforce.com')) === '.sandbox.my.salesforce.com';
+
+        return isSalesforceMyDomainHost($host) && $sandbox !== $production ? 'https://' . $host : '';
     }
 
-	protected function auth() {
+    /**
+     * @param string $error why it failed, safe to log and show: never a credential
+     * @return object|false
+     */
+    protected function auth(?string $method = null, string &$error = '') {
+        $method = $method ?? getSalesforceAuthMethod();
+        $error = '';
+        $loginUri = $this->getSalesforceLoginUri($method);
+        $params = getSalesforceParams($method);
 
-		$loginUri = $this->getSalesforceLoginUri(); // dynamic based on env type
+        if ($loginUri === '') {
+            $error = 'the My Domain address is missing, or does not match the Environment Type';
+        } elseif (in_array('', array_map('strval', $params), true)) {
+            $error = 'some of the credentials are empty';
+        } else {
+            try {
+                $answer = json_decode((string) $this->httpRequest($loginUri . '/services/oauth2/token', $params));
 
-		try {
-			$authResponse = $this->httpRequest(
-				$loginUri . "/services/oauth2/token",
-				$this->params
-			);
-		} catch (Exception $e) {
-			return false;
-		}
+                if (is_object($answer) && !empty($answer->access_token) && !empty($answer->instance_url)) {
+                    return $answer;
+                }
 
-		$authParams = (object) json_decode($authResponse);
+                $error = 'Salesforce refused: ' . sanitize_text_field(($answer->error ?? 'no reason given') . ' ' . ($answer->error_description ?? ''));
+            } catch (Exception $e) {
+                $error = $e->getMessage();
+            }
+        }
 
-		return isset($authParams->access_token) ? $authParams : false;
-	}
+        debug_log('Error', "ERROR: Salesforce login ({$method}) failed: {$error}");
+
+        return false;
+    }
+
+    /**
+     * @return string '' if Salesforce accepted the saved credentials, else the reason
+     */
+    public function testConnection(string $method): string {
+        $error = '';
+
+        return $this->auth($method, $error) === false ? $error : '';
+    }
 
     public function SendLead($data) {
         // Identified by donation id only: the Case payload holds the donor's
