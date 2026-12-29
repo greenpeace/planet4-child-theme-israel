@@ -484,3 +484,15 @@ function getSalesforceParams($method = null) {
 function getSalesforceEnvType() {
     return getApiParamsEnvType();
 }
+
+// The live site's host. Staging and development are www-stage and www-dev.
+const SALESFORCE_LIVE_HOST = 'www.greenpeace.org';
+
+/**
+ * Staging and development receive a copy of the live database, Environment Type and
+ * credentials included. So "production" is believed only at the live site's address.
+ */
+function isCopyOfLiveSite(): bool {
+    return getSalesforceEnvType() === 'production'
+        && strtolower((string) wp_parse_url(home_url(), PHP_URL_HOST)) !== SALESFORCE_LIVE_HOST;
+}

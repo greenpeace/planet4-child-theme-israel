@@ -37,7 +37,9 @@ class SalesForce
         $loginUri = $this->getSalesforceLoginUri($method);
         $params = getSalesforceParams($method);
 
-        if ($loginUri === '') {
+        if (isCopyOfLiveSite()) {
+            $error = 'this is a copy of the live site, so it may not use the real Salesforce. Set Environment Type to Testing here';
+        } elseif ($loginUri === '') {
             $error = 'the My Domain address is missing, or does not match the Environment Type';
         } elseif (in_array('', array_map('strval', $params), true)) {
             $error = 'some of the credentials are empty';
@@ -185,6 +187,12 @@ class SalesForce
     public function SendLeadByDonation($donationID, $donation = null, $send_unsuccessful_transactions = false) {
         global $wpdb;
         
+        // Before anything is changed: a copy holds real donations it must not send, count
+        // as failed, or email about.
+        if (isCopyOfLiveSite()) {
+            return 'Not sent: this is a copy of the live site';
+        }
+
         $SUCCESS_STATE = 1;
         $FINAL_FAILURE_STATE = 2;
         $MAX_RETRY_STATE = 4;
